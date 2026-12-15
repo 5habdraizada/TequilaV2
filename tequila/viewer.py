@@ -168,6 +168,7 @@ def run_viewer(model,
         t.start()
 
     server = viser.ViserServer(port=port)
+    server.scene.set_up_direction("+y")   # viser assumes Z up; the map is Y up
     print(f"\n[Viewer] Open  http://localhost:{port}  in your browser")
     print("[Viewer] Controls: left-drag=orbit  right-drag=pan  scroll=zoom")
     print("[Viewer] Ctrl-C to quit\n")
@@ -178,7 +179,7 @@ def run_viewer(model,
         """Point the viewer camera at the centroid of the first map cloud."""
         client.camera.position = (0.0, 0.0, 0.0)
         client.camera.look_at  = tuple(centroid.tolist())
-        client.camera.up       = (0.0, 1.0, 0.0)
+        client.camera.up_direction = (0.0, 1.0, 0.0)
 
     while not stop_event.is_set():
         try:

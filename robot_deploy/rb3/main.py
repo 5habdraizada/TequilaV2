@@ -403,6 +403,7 @@ def run_robot(model, device, source, port, controller: Controller | None,
         t.start()
 
     server     = viser.ViserServer(port=port)
+    server.scene.set_up_direction("+y")   # viser assumes Z up; the map is Y up
     camera_set = False
 
     print(f"\n[Viewer] Open  http://<rb3-ip>:{port}  in your browser")
@@ -520,7 +521,7 @@ def run_robot(model, device, source, port, controller: Controller | None,
     def _set_camera(client, centroid):
         client.camera.position = (0.0, 2.0, 4.0)
         client.camera.look_at  = tuple(centroid.tolist())
-        client.camera.up       = (0.0, 1.0, 0.0)
+        client.camera.up_direction = (0.0, 1.0, 0.0)
 
     diag_tick  = 0
     last_frame: dict = {}            # latest placed-frame metadata from map_queue

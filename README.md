@@ -102,6 +102,12 @@ python -m unittest discover -s tests -t . -v
 
 The depth network is replaced by exact depth (plus a ~10% error model in one test), so this proves the geometry and the plumbing, not how well the model or the matcher copes with a real room.
 
+For that, measure a known move on the robot itself. Put two tape marks on the floor, stop `main.py`, and take each picture by pressing Enter; the wheels are never driven:
+
+```bash
+python3 tools/displacement_test.py --dist 0.30
+```
+
 ## Project structure
 
 ```
@@ -120,10 +126,12 @@ tequila/
 robot_deploy/
   pico/                   MicroPython firmware: encoders, motors, IMU streaming
   rb3/                    Runs on the RB3: EKF, hardware bridge, control panel
-tests/                  Visual displacement tests against known camera motion
+tests/                  Displacement, shutdown and viewer tests, no robot needed
 tools/
   camera_calibration.py  Fisheye chessboard calibration
   capture_calibration.py Grab calibration images from a live camera
+  depth_probe.py         Compare the depth model against a tape measure
+  displacement_test.py   Compare camera-measured moves against a tape measure
 depth_anything_v2/      Vendored relative-depth model code, currently unused
 ```
 

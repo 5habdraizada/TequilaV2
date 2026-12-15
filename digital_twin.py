@@ -867,6 +867,7 @@ class DigitalTwin:
 
     def run(self):
         server = viser.ViserServer(port=self.port)
+        server.scene.set_up_direction("+y")   # viser assumes Z up; the map is Y up
         print(f"\n[Digital Twin] Open  http://localhost:{self.port}  in your browser\n")
 
         # GUI
