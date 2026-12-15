@@ -70,7 +70,7 @@ If fisheye undistortion is on, we rectify the wide RB3 lens to a narrower rectil
 
 **Frame alignment (`tequila/odometry.py`).** To build a consistent map, every new frame has to land in the same coordinate system as everything before it. On the robot, if wheel+gyro fusion is on, the EKF's pose places the frame directly and vision isn't needed for that part. Visual odometry still runs alongside it, and whenever it finds a confident alignment it nudges the EKF back toward what the camera actually saw, correcting wheel-odometry drift as it goes.
 
-In the default webcam/video mode, SIFT keypoints get matched between the current and previous frame with Lowe's ratio test to kill ambiguous matches, the matched previous-frame points are lifted to 3D using the stored depth map, and `solvePnPRansac` recovers the relative camera pose. A result needs at least 20 inliers, translation under 2 m, and rotation under 15° to be accepted, anything wilder gets thrown out. If that fails, usually not enough texture to match, it falls back to point-to-point ICP on the coarse clouds, needing at least 35% inlier fitness under the same shift and rotation limits.
+In the default webcam/video mode, SIFT keypoints get matched between the current and previous frame with Lowe's ratio test to kill ambiguous matches, the matched previous-frame points are lifted to 3D using the stored depth map, and `solvePnPRansac` recovers the relative camera pose. A result needs at least 20 inliers, translation under 2 m, and rotation under 60° to be accepted, anything wilder gets thrown out. If that fails, usually not enough texture to match, it falls back to point-to-point ICP on the coarse clouds, which has to bring 70% of the points within 10 cm, under 2 m and 15°. If both fail the frame isn't placed, and the next one is matched against the last frame that was, so an unknown motion never gets recorded as no motion.
 
 Either way, since the robot only drives on a flat floor, the pose gets projected back onto a pure X-Z translation plus yaw manifold after alignment. Pitch, roll, and vertical drift get zeroed out every single frame instead of being allowed to accumulate.
 
@@ -92,6 +92,16 @@ The EKF predicts from gyro yaw rate when it's available, falling back to the noi
 
 `digital_twin.py` simulates the whole thing: a virtual robot in a configurable room (a few presets, office, warehouse, maze), synthetic sensors, and a raycaster standing in for the depth camera, all running the same navmesh and exploration code the real robot does. It's useful for testing navmesh and exploration changes without needing physical hardware or dragging a robot around a room.
 
+### Visual displacement tests
+
+`tests/` moves a virtual camera by known amounts through a textured room, rendered through the RB3's real fisheye calibration, and checks that the pipeline reports the motion that actually happened. It runs the real `VOThread`, `NavmeshThread` and `EKF2D`, needs only numpy, OpenCV and SciPy, and takes about two minutes:
+
+```bash
+python -m unittest discover -s tests -t . -v
+```
+
+The depth network is replaced by exact depth (plus a ~10% error model in one test), so this proves the geometry and the plumbing, not how well the model or the matcher copes with a real room.
+
 ## Project structure
 
 ```
@@ -110,6 +120,7 @@ tequila/
 robot_deploy/
   pico/                   MicroPython firmware: encoders, motors, IMU streaming
   rb3/                    Runs on the RB3: EKF, hardware bridge, control panel
+tests/                  Visual displacement tests against known camera motion
 tools/
   camera_calibration.py  Fisheye chessboard calibration
   capture_calibration.py Grab calibration images from a live camera

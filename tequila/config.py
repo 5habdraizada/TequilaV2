@@ -169,7 +169,12 @@ NAV_MAX_DEPTH_M   = 5.0             # cap depth for the navmesh cloud — distan
 # ICP frame alignment (fallback when ORB+PnP fails)
 ICP_MAX_DIST    = 1.0    # max correspondence distance (metres)
 ICP_MAX_ITER    = 50     # iterations per frame
-ICP_FITNESS_MIN = 0.35   # min inlier fraction to accept alignment
+ICP_FIT_DIST    = 0.10   # distance (metres) within which an aligned point counts
+                         # towards fitness. Must be far tighter than ICP_MAX_DIST:
+                         # indoors nearly every point has a neighbour within 1 m,
+                         # so fitness measured there reads 1.00 for any pose
+ICP_FITNESS_MIN = 0.70   # min fraction of points within ICP_FIT_DIST to accept.
+                         # Synthetic room: good fits >= 0.79, wrong ones <= 0.65
 ICP_SUBSAMPLE   = 3000   # subsample size per cloud (for speed)
 ICP_MAX_SHIFT_M = 2.0    # max translation per frame — rejects wild drifts
 ICP_MAX_ROT_DEG = 15.0   # max rotation per frame — rejects wild spins
@@ -181,8 +186,14 @@ VO_MIN_INLIERS  = 20     # minimum PnP inliers to accept alignment
 VO_RANSAC_ITER  = 200    # solvePnPRansac iterations
 VO_REPROJ_ERR   = 4.0    # reprojection error threshold (pixels)
 VO_MAX_SHIFT_M  = 2.0    # max translation per frame (metres)
-VO_MAX_ROT_DEG  = 15.0   # max rotation per frame (degrees)
-VO_MIN_SHIFT_M  = 0.03   # min translation to accumulate; below this = duplicate view
+VO_MAX_ROT_DEG  = 60.0   # max rotation per frame (degrees). The inlier count is the
+                         # real test; this only bounds it by how far a 70-90 deg
+                         # view can turn and still share scene with the last one
+VO_MIN_SHIFT_M  = 0.03   # below this AND VO_MIN_ROT_DEG = duplicate view, not added
+VO_MIN_ROT_DEG  = 1.0    # to the map (its motion is carried over, never dropped)
+VO_MAX_DEPTH_M  = 4.0    # use keypoints out to this depth. Separate from
+                         # MAP_MAX_DEPTH_M, which is a display limit: tying the two
+                         # left the tracker blind in any room deeper than the map
 
 # Anchor tracking (KLT + PnP) — the high-rate EKF correction path.
 #

@@ -66,6 +66,14 @@ def _pnp_to_nav(obj_pts: np.ndarray,
     return R_rel, t_rel, len(inliers)
 
 
+def _usable_depth(depth_m: np.ndarray) -> np.ndarray:
+    """Mask of pixels whose depth can be lifted to 3-D for PnP: not missing
+    (zeroed by edge masking), not saturated, not too far to be accurate."""
+    return ((depth_m >= 0.05)
+            & (depth_m <= cfg.VO_MAX_DEPTH_M)
+            & (depth_m < cfg.MAX_DEPTH_M * 0.99))
+
+
 def make_anchor(img: np.ndarray,
                 depth_m: np.ndarray,
                 focal: float,
@@ -81,9 +89,14 @@ def make_anchor(img: np.ndarray,
 
     Returns None when the frame has too few usable corners to bother with.
     """
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    gray   = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    usable = _usable_depth(depth_m)
+    # Mask inside the detector, not afterwards: it returns only the strongest
+    # maxCorners, so a textured far wall would otherwise use up the whole quota
+    # with points that are then thrown away.
     corners = cv2.goodFeaturesToTrack(
         gray,
+        mask         = usable.astype(np.uint8),
         maxCorners   = cfg.VO_TRACK_MAX_FEATURES,
         qualityLevel = cfg.VO_TRACK_QUALITY,
         minDistance  = cfg.VO_TRACK_MIN_DIST,
@@ -99,11 +112,9 @@ def make_anchor(img: np.ndarray,
     for c in corners:
         u, v = float(c[0][0]), float(c[0][1])
         ui, vi = int(round(u)), int(round(v))
-        if not (0 <= ui < wd and 0 <= vi < hd):
+        if not (0 <= ui < wd and 0 <= vi < hd) or not usable[vi, ui]:
             continue
         d = float(depth_m[vi, ui])
-        if d < 0.05 or d > cfg.MAP_MAX_DEPTH_M or d >= cfg.MAX_DEPTH_M * 0.99:
-            continue   # missing, saturated, or far depth — noisy for PnP
         pts2d.append([[u, v]])
         obj.append([(u - cx) * d / focal, (v - cy) * d / focal, d])
 
@@ -124,6 +135,9 @@ def make_anchor(img: np.ndarray,
 def track_align(anchor: dict,
                 img_curr: np.ndarray) -> tuple[np.ndarray | None, np.ndarray | None, int]:
     """Advance the tracker one frame and solve the pose relative to the anchor.
+
+    img_curr must have been through depth.prepare_frame(), like the anchor
+    image: the pixels are compared directly, so the geometry has to match.
 
     Returns (R_rel, t_rel, n_inliers) in the same convention as vo_align, so
     the caller composes it against the anchor's world pose identically:
@@ -215,17 +229,16 @@ def vo_align(img_prev: np.ndarray,
     # Back-project to 3-D in standard camera coords (Y-down, Z-into-scene)
     # so the pinhole intrinsics K apply directly.
     hd, wd = depth_prev.shape
+    usable = _usable_depth(depth_prev)
     obj_pts, img_pts = [], []
     for m in good:
         u1, v1 = kp1[m.queryIdx].pt   # prev-frame pixel
         u2, v2 = kp2[m.trainIdx].pt   # curr-frame pixel
 
         ui, vi = int(round(u1)), int(round(v1))
-        if not (0 <= ui < wd and 0 <= vi < hd):
+        if not (0 <= ui < wd and 0 <= vi < hd) or not usable[vi, ui]:
             continue
         d = float(depth_prev[vi, ui])
-        if d < 0.05 or d > cfg.MAP_MAX_DEPTH_M or d >= cfg.MAX_DEPTH_M * 0.99:
-            continue   # skip missing, saturated, or far depth (noisy for PnP)
 
         x3 = (u1 - cx) * d / focal
         y3 = (v1 - cy) * d / focal
@@ -246,14 +259,15 @@ def icp_align(source: np.ndarray,
     """Point-to-point ICP aligning source onto target (both (N,3) nav-coord clouds).
 
     Fallback when SIFT+PnP fails. Returns (R, t, fitness); apply as
-    aligned = (R @ source.T).T + t. fitness is the inlier fraction within ICP_MAX_DIST.
+    aligned = (R @ source.T).T + t. fitness is the fraction of aligned source
+    points lying within ICP_FIT_DIST of the target; matching itself uses the much
+    looser ICP_MAX_DIST, which is too generous to say whether the result is right.
     """
     src      = source.astype(np.float64)
     R_acc    = np.eye(3)
     t_acc    = np.zeros(3)
     tree     = KDTree(target.astype(np.float64))
     prev_err = np.inf
-    inliers  = np.zeros(len(src), dtype=bool)   # in case the loop never runs
 
     for _ in range(cfg.ICP_MAX_ITER):
         dists, idx = tree.query(src, k=1)
@@ -283,5 +297,5 @@ def icp_align(source: np.ndarray,
             break
         prev_err = err
 
-    fitness = inliers.sum() / len(source)
+    fitness = np.mean(tree.query(src, k=1)[0] < cfg.ICP_FIT_DIST)
     return R_acc, t_acc, float(fitness)

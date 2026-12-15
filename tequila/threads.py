@@ -28,7 +28,7 @@ import numpy as np
 
 import tequila.config as cfg
 import tequila.tsdf as tsdf_mod
-from tequila.depth    import frame_to_result
+from tequila.depth    import frame_to_result, prepare_frame
 from tequila.navmesh  import compute_navmesh, recompute_path
 from tequila.odometry import icp_align, make_anchor, track_align, vo_align
 from tequila.pointcloud import voxel_downsample_colored, voxel_downsample_pts, sor_pts
@@ -363,7 +363,20 @@ class VOThread(threading.Thread):
             if anchor is None or T0 is None:
                 continue   # nothing placed yet
 
-            R_rel, t_rel, n = track_align(anchor, frame)
+            # Camera frames arrive raw; the anchor is the rectified image depth
+            # inference ran on. Put both through the same geometry first, or the
+            # fisheye distortion itself is measured as camera motion.
+            img, focal, _, _ = prepare_frame(frame)
+            if (img.shape[:2] != anchor["gray"].shape
+                    or abs(focal - anchor["focal"]) > 1e-6):
+                # Undistort FOV was changed live: this anchor can no longer be
+                # compared with anything. Wait for one built with the new FOV.
+                with self._lock:
+                    if self._anchor is anchor:
+                        self._anchor = self._anchor_T = None
+                continue
+
+            R_rel, t_rel, n = track_align(anchor, img)
             self._attempts += 1
 
             if R_rel is None:
@@ -473,6 +486,8 @@ class NavmeshThread(threading.Thread):
         # the navmesh worker queries this AFTER the slow compute pass to re-run
         # just the A* path from the robot's current position, correcting for
         # movement that occurred during the ~0.5–3 s navmesh computation.
+        # It also fixes where a visually-placed map starts, so that vision, the
+        # EKF and the controller share one world frame (see run()).
         self.pose_source = pose_source
         # Shared hand-off to the navmesh worker thread.
         self._nav_lock  = threading.Lock()
@@ -555,7 +570,9 @@ class NavmeshThread(threading.Thread):
 
                 # Set before any of the skip paths below: a rejected frame is
                 # still a finished frame as far as the stop-and-go hold goes.
-                drained_any = True
+                drained_any  = True
+                n_inliers    = 0
+                vo_succeeded = False
 
                 if odom_T is not None:
                     # Level-1 odometry fusion: place the frame using the robot's
@@ -619,14 +636,20 @@ class NavmeshThread(threading.Thread):
                                   f"(need {cfg.VO_MIN_INLIERS})")
 
                 elif prev_cam is None:
-                    # First frame: world coordinate system = camera frame 0.
-                    T_cum = np.eye(4)
+                    # First frame.  On the robot, start from where the EKF says the
+                    # camera is: camera frame 0 sits 90° from the EKF's axes, so
+                    # an identity start made every visual fix look like a 90°
+                    # yaw error, which the EKF gate then rejected.  Without a
+                    # robot the world is simply camera frame 0.
+                    T_start = self.pose_source() if self.pose_source else None
+                    T_cum   = np.eye(4) if T_start is None else T_start.copy()
                 else:
-                    aligned      = False
-                    n_inliers    = 0
-                    vo_succeeded = False
+                    # prev_* is the last frame whose pose is known, and only
+                    # advances when a new pose is accepted.  Moving it on past a
+                    # frame that was skipped would lose the motion in between.
+                    aligned = False
 
-                    # Primary: ORB + PnP ──────────────────────────────────────
+                    # Primary: SIFT + PnP ──────────────────────────────────────
                     R_rel, t_rel, n_inliers = vo_align(
                         prev_img, prev_depth, new_img,
                         prev_focal, prev_cx, prev_cy)
@@ -636,18 +659,13 @@ class NavmeshThread(threading.Thread):
                         angle = float(np.degrees(np.arccos(
                             np.clip((np.trace(R_rel) - 1) / 2, -1, 1))))
 
-                        if shift < cfg.VO_MIN_SHIFT_M:
-                            # Camera barely moved — duplicate view.
-                            # Update state but skip this frame for accumulation.
+                        if (shift < cfg.VO_MIN_SHIFT_M
+                                and angle < cfg.VO_MIN_ROT_DEG):
+                            # Duplicate view: nothing new for the map.  Keep the
+                            # reference, so slow motion adds up until it counts.
                             print(f"[VO]  inliers={n_inliers:3d}  "
                                   f"shift={shift:.3f}m  rot={angle:.1f}°  "
                                   "— duplicate view, skip")
-                            prev_cam   = new_cam
-                            prev_img   = new_img
-                            prev_depth = new_depth
-                            prev_focal = focal
-                            prev_cx    = cx
-                            prev_cy    = cy
                             continue
 
                         elif shift < cfg.VO_MAX_SHIFT_M and angle < cfg.VO_MAX_ROT_DEG:
@@ -687,15 +705,12 @@ class NavmeshThread(threading.Thread):
                                   f"shift={shift:.3f}m  rot={angle:.1f}°")
                             aligned = True
                         else:
-                            print(f"[Align] Both VO+ICP failed — skipping frame "
+                            # Motion unknown is not motion zero: keep matching
+                            # against the last placed frame until one lines up.
+                            print(f"[Align] Both VO+ICP failed — frame not placed "
                                   f"(VO inliers={n_inliers}, "
-                                  f"ICP fitness={fitness:.2f})")
-                            prev_cam   = new_cam
-                            prev_img   = new_img
-                            prev_depth = new_depth
-                            prev_focal = focal
-                            prev_cx    = cx
-                            prev_cy    = cy
+                                  f"ICP fitness={fitness:.2f}). Waiting for a view "
+                                  "that overlaps the last placed frame")
                             continue
 
                 # Ground-robot planar-motion lock: re-project the cumulative

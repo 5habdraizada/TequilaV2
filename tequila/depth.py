@@ -133,12 +133,13 @@ def _get_undistort_maps(w: int, h: int):
     return result
 
 
-def run_inference(img: np.ndarray, model) -> tuple[np.ndarray, float, float, float]:
-    """Run depth inference on one BGR frame.
+def prepare_frame(img: np.ndarray) -> tuple[np.ndarray, float, float, float]:
+    """Resize + rectify a raw camera frame; returns (img, focal, cx, cy).
 
-    Resizes to cfg.INFER_WIDTH, runs the metric depth model, and returns
-    (img, depth_m, focal, cx, cy) — depth_m clipped to [0.1, MAX_DEPTH_M]
-    metres with flying pixels zeroed out.
+    Every consumer of camera pixels must go through here. Depth inference and
+    the anchor tracker compare the same scene points, so they have to see them
+    through the same geometry: a raw fisheye frame tracked against a rectified
+    anchor yields a confident displacement for a camera that never moved.
     """
     oh, ow = img.shape[:2]
     ih  = int(oh * cfg.INFER_WIDTH / ow)
@@ -153,7 +154,18 @@ def run_inference(img: np.ndarray, model) -> tuple[np.ndarray, float, float, flo
                         borderMode=cv2.BORDER_CONSTANT)
     else:
         focal = w / (2.0 * np.tan(np.radians(cfg.FOV_H_DEG / 2.0)))
-    cx, cy = w / 2.0, h / 2.0
+    return img, float(focal), w / 2.0, h / 2.0
+
+
+def run_inference(img: np.ndarray, model) -> tuple[np.ndarray, np.ndarray, float, float, float]:
+    """Run depth inference on one BGR frame.
+
+    Resizes to cfg.INFER_WIDTH, runs the metric depth model, and returns
+    (img, depth_m, focal, cx, cy) — depth_m clipped to [0.1, MAX_DEPTH_M]
+    metres with flying pixels zeroed out.
+    """
+    img, focal, cx, cy = prepare_frame(img)
+    h, w = img.shape[:2]
 
     depth_processor, depth_model_hf = model
     img_pil  = PilImage.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))

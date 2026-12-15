@@ -366,7 +366,10 @@ class Controller:
 #  Viewer + GUI
 
 def run_robot(model, device, source, port, controller: Controller | None,
-              state: RobotState, odom_source=None, vo_update_cb=None):
+              state: RobotState, odom_source=None, vo_update_cb=None,
+              pose_source=None):
+    """odom_source stamps frames with the measured pose (None = place them
+    visually); pose_source reports where the EKF thinks the camera is now."""
 
     # Anchor tracking: VOThread corrects the EKF between depth inferences, so
     # NavmeshThread only has to hand it each placed frame as a new anchor.
@@ -375,7 +378,7 @@ def run_robot(model, device, source, port, controller: Controller | None,
         vo_thread = VOThread(vo_update_cb)
 
     nav_thread  = NavmeshThread(up_idx=1, vo_update_cb=vo_update_cb,
-                                pose_source=odom_source,
+                                pose_source=pose_source,
                                 anchor_sink=(vo_thread.set_anchor
                                              if vo_thread else None))
     vo_cb_full  = vo_update_cb          # remember it so the toggle can restore it
@@ -734,6 +737,7 @@ def main():
     state = RobotState()
     ctrl  = None
     odom_source  = None
+    pose_source  = None
     vo_update_cb = None
 
     if not args.no_nav:
@@ -743,9 +747,10 @@ def main():
 
             # Level-1 odometry fusion: stitch the map from the robot's measured
             # pose instead of visual odometry (unless disabled).
-            use_fusion = rb3_cfg.ODOM_FUSION and not args.no_odom_fusion
+            use_fusion  = rb3_cfg.ODOM_FUSION and not args.no_odom_fusion
+            pose_source = make_odom_source(ekf)
             if use_fusion:
-                odom_source = make_odom_source(ekf)
+                odom_source = pose_source
                 print("[Main] Map stitching: WHEEL ODOMETRY via EKF (level-1 fusion)")
             else:
                 print("[Main] Map stitching: VISUAL ODOMETRY")
@@ -766,7 +771,8 @@ def main():
     try:
         run_robot(model=model, device=device, source=str(args.camera),
                   port=args.port, controller=ctrl, state=state,
-                  odom_source=odom_source, vo_update_cb=vo_update_cb)
+                  odom_source=odom_source, vo_update_cb=vo_update_cb,
+                  pose_source=pose_source)
     except KeyboardInterrupt:
         stop_event.set()
         hw.disconnect()
