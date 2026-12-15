@@ -150,9 +150,9 @@ EDGE_CHECK_STEPS  = 20     # line-of-sight samples per edge (more → fewer clip
 # Assumes a level, forward-facing camera mount.
 PLANAR_LOCK       = True
 
-# Volumetric TSDF fusion — integrate depth into a voxel volume that averages
-# overlapping observations instead of piling up raw points. Requires Open3D;
-# falls back to point accumulation if missing.
+# Fused map — correct overlapping views until they agree, then average them into
+# one surface, instead of piling up every frame's points (see tsdf.py). Assumes a
+# camera moving on a floor, so the RB3 turns it on and the webcam leaves it off.
 USE_TSDF          = False
 TSDF_VOXEL_M      = 0.03   # TSDF voxel size (metres) — smaller = finer + slower
 TSDF_TRUNC_M      = 0.12   # signed-distance truncation (≈4 voxels)

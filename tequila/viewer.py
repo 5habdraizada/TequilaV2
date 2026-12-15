@@ -203,7 +203,7 @@ def run_viewer(model,
                     "/scene/map",
                     points     = pts,
                     colors     = colors,
-                    point_size = cfg.POINT_SIZE,
+                    point_size = m.get("point_size", cfg.POINT_SIZE),
                 )
             if not camera_set:
                 centroid = m["pts"].mean(axis=0)

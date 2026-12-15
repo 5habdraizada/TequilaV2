@@ -44,7 +44,7 @@ Metric depth from Depth Anything V2 works well and doesn't drift in scale from f
 
 Fisheye undistortion uses a real measured camera calibration rather than just a lens-spec approximation. On the robot side there's wheel + gyro odometry through an EKF, vision correcting its drift, and a live control panel with manual drive, motor testing, and gyro diagnostics.
 
-Still in progress: TSDF volumetric fusion as an alternative to raw point accumulation is implemented and off by default, and it's not yet clear if it actually beats plain accumulation plus SOR for our case. Gyro calibration on the real robot (sign, scale, bias) is still mostly manual, spin it and check the printed sign in the console kind of territory.
+Still in progress: the fused map (see [How it works](#how-it-works)) clearly beats stacking points in simulation, but has yet to be judged on the real robot. Gyro calibration on the real robot (sign, scale, bias) is still mostly manual, spin it and check the printed sign in the console kind of territory.
 
 ## Current problems
 
@@ -74,7 +74,9 @@ In the default webcam/video mode, SIFT keypoints get matched between the current
 
 Either way, since the robot only drives on a flat floor, the pose gets projected back onto a pure X-Z translation plus yaw manifold after alignment. Pitch, roll, and vertical drift get zeroed out every single frame instead of being allowed to accumulate.
 
-**Map accumulation (`tequila/threads.py`).** Aligned frames get transformed into world space and merged into two running clouds: a coarse one for floor and navmesh work that's periodically voxel-downsampled and SOR-cleaned, and a fine coloured one for display, capped at a configurable max depth so distant, noisier points don't stretch into long fan arms. Both clouds are hard-capped at 500,000 points. There's also an optional TSDF volumetric fusion mode that integrates depth into a voxel grid instead of piling up raw points, averaging overlapping observations rather than letting noise stack, but it's newer and less battle-tested than plain accumulation.
+**Map accumulation (`tequila/threads.py`).** Aligned frames get transformed into world space and merged into two running clouds: a coarse one for floor and navmesh work that's periodically voxel-downsampled and SOR-cleaned, and a fine coloured one for display, capped at a configurable max depth so distant, noisier points don't stretch into long fan arms. Both clouds are hard-capped at 500,000 points.
+
+**Fused map (`tequila/tsdf.py`, on for the RB3).** Stacking shows a door seen four times as four doors, because the depth model is off by a different 10-20% in every view. With `USE_TSDF` on, each new view is first compared with the earlier ones it overlaps, and all of them are solved together for the depth correction and small pose shift that make them agree. Only then are they averaged in a voxel grid (a TSDF), so the copies meet in one surface, for the viewer and the navmesh alike. It makes the map consistent, not more true to scale: if every view reads 10% long, so does the map.
 
 **Floor detection (`tequila/navmesh.py`).** Every `--nav-interval` seconds the accumulated cloud gets split into angular sectors around the vertical axis, a plane gets PCA-fit per sector, and the largest group of sectors whose normals roughly agree becomes the floor candidate. If GPP can't find enough agreement, or if the "floor" it found turns out to be above the camera (a table, or the ceiling, usually from drift), it falls back to classic RANSAC with the camera height as a hard ceiling on where a floor is allowed to be.
 
@@ -121,12 +123,12 @@ tequila/
   navmesh.py                 GPP floor detection, node grid, obstacle filtering, A*
   threads.py                  CaptureThread, InferenceThread, NavmeshThread + queues
   viewer.py                    Viser scene updates and the main viewer loop
-  tsdf.py                       Optional TSDF volumetric fusion (needs Open3D)
+  tsdf.py                       Fused map: makes repeated views agree, then averages them
   hardware.py                   TCP hardware bridge, unused, predates robot_deploy/
 robot_deploy/
   pico/                   MicroPython firmware: encoders, motors, IMU streaming
   rb3/                    Runs on the RB3: EKF, hardware bridge, control panel
-tests/                  Displacement, shutdown and viewer tests, no robot needed
+tests/                  Displacement, map, shutdown and viewer tests, no robot needed
 tools/
   camera_calibration.py  Fisheye chessboard calibration
   capture_calibration.py Grab calibration images from a live camera
@@ -221,7 +223,7 @@ Small is good enough for navigation purposes. The accuracy gap rarely matters fo
 
 | Symptom | Likely cause | What to do |
 |---------|-------------|-----|
-| Map fans out into ghost copies of the same wall | Yaw drift accumulating between frames | Known issue, see [Current problems](#current-problems). Reset Map and try driving more slowly/steadily |
+| Map fans out into ghost copies of the same wall | Depth off by a different amount in each view, or yaw drift between frames | Check `USE_TSDF = True`, which merges copies that are roughly in place. Drift beyond a few degrees is still a known issue, see [Current problems](#current-problems): Reset Map and drive more slowly/steadily |
 | Very slow | No GPU, or the Large model | `--width 640`, confirm `DEPTH_MODEL_ID` is the Small variant |
 | Floor detected in mid-air | Drift rotated the cloud so GPP grabbed the wrong surface | Should self-correct: GPP validates against camera height and retries with RANSAC. If it doesn't, the drift is probably too severe already |
 | False obstacles on open floor | Depth noise close to the floor plane | Raise `OBS_HEIGHT_MIN` in `config.py` |

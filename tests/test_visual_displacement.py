@@ -56,7 +56,6 @@ class VisualTest(unittest.TestCase):
     def setUpClass(cls):
         saved = use_rb3_config()
         cls.addClassCleanup(restore_config, saved)
-        cfg.USE_TSDF = False                    # Open3D is not needed here
         cfg.STOP_AND_GO_WAIT_NAVMESH = False
         cls.room = Room()
         cls.cam = RB3Camera(cls.room)

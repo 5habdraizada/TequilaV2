@@ -28,7 +28,7 @@ import cv2
 import numpy as np
 
 import tequila.config as cfg
-import tequila.tsdf as tsdf_mod
+from tequila.tsdf import MapFusion
 from tequila.depth    import frame_to_result, prepare_frame
 from tequila.navmesh  import compute_navmesh, recompute_path
 from tequila.odometry import icp_align, make_anchor, track_align, vo_align
@@ -504,6 +504,9 @@ class NavmeshThread(threading.Thread):
     RANSAC) and accum_pts_fine (fine, coloured, for the display map). Both are
     periodically voxel-downsampled and capped at NAV_ACCUM_MAX_PTS.
 
+    With USE_TSDF both come from one fused surface instead: overlapping views are
+    corrected to agree with each other and averaged (see tsdf.py).
+
     Navmesh recompute
     ~~~~~~~~~~~~~~~~~
     Runs in a separate worker thread so the (1-2 s) compute_navmesh pass never
@@ -543,7 +546,7 @@ class NavmeshThread(threading.Thread):
                                     # belongs to in one atomic read.
 
     def run(self) -> None:
-        last_map_run: float = 0.0  # last TSDF map extract+push (display cadence)
+        last_map_run: float = 0.0  # last fused-map read-out (display cadence)
         placed_count      = 0      # accepted (placed) frames — for viewer display
         accum_pts         = None   # coarse world-space positions (navmesh RANSAC)
         accum_pts_fine    = None   # fine world-space positions   (display)
@@ -565,20 +568,14 @@ class NavmeshThread(threading.Thread):
         threading.Thread(target=self._navmesh_worker, daemon=True,
                          name="NavmeshWorker").start()
 
-        # Optional TSDF volumetric fusion (averages overlapping views instead of
-        # piling up raw points).  Falls back to point accumulation if Open3D is
-        # missing.
-        tsdf              = None
-        frames_integrated = 0
-        use_tsdf          = bool(getattr(cfg, "USE_TSDF", False))
-        if use_tsdf and not tsdf_mod.available():
-            print("[Navmesh] USE_TSDF set but Open3D is not installed — "
-                  "using point accumulation")
-            use_tsdf = False
-        if use_tsdf:
-            tsdf = tsdf_mod.TSDFFusion(cfg.TSDF_VOXEL_M, cfg.TSDF_TRUNC_M,
-                                       cfg.MAP_MAX_DEPTH_M)
-            print("[Navmesh] Map fusion: TSDF volumetric")
+        # Fused map: repeated views of a place become one surface instead of piling
+        # up.  Single-frame mode has nothing to fuse.
+        fusion     = None
+        map_stale  = False         # the fused map changed since it was last shown
+        frame_info = {}            # the last placed frame, for the viewer's panel
+        if cfg.USE_TSDF and cfg.ACCUM_ENABLED:
+            fusion = MapFusion(cfg.TSDF_VOXEL_M, cfg.TSDF_TRUNC_M, cfg.NAV_MAX_DEPTH_M)
+            print("[Navmesh] Map: overlapping views are fused into one surface")
 
         while not stop_event.is_set():
             # Map reset (e.g. after changing camera FOV) — drop all accumulated
@@ -592,9 +589,9 @@ class NavmeshThread(threading.Thread):
                 prev_cam = prev_img = prev_depth = None
                 prev_focal = prev_cx = prev_cy = None
                 last_pose_T = prev_odom_T = None
-                if tsdf is not None:
-                    tsdf.reset()
-                    frames_integrated = 0
+                if fusion is not None:
+                    fusion.reset()
+                    map_stale = False
                 with self._nav_lock:
                     self._nav_input = None
                     self._nav_reset = True
@@ -794,12 +791,21 @@ class NavmeshThread(threading.Thread):
                 # Record camera position for the trajectory trail
                 trajectory.append(T_cum[:3, 3].copy())
 
-                if use_tsdf:
-                    # Volumetric fusion: integrate this RGBD frame.  The fused
-                    # cloud is extracted later at the navmesh cadence (extracting
-                    # every frame would be too slow).
-                    tsdf.integrate(new_depth, new_img, focal, cx, cy, T_cum)
-                    frames_integrated += 1
+                # The frame's historical pose travels with the map so the viewer
+                # can display it.
+                frame_info = dict(
+                    frame_count = placed_count,
+                    cam_pos     = T_cum[:3, 3].copy().astype(np.float32),
+                    cam_yaw_deg = _cam_yaw_deg,
+                    src         = _frame_src,
+                )
+
+                if fusion is not None:
+                    # Read out further down, once all waiting frames are in.
+                    t0    = time.time()
+                    n_cmp = fusion.add(new_img, new_depth, focal, cx, cy, T_cum)
+                    print(f"[Map] fused with {n_cmp} earlier views "
+                          f"in {time.time() - t0:.2f}s")
                 else:
                     R_w = T_cum[:3, :3]
                     t_w = T_cum[:3,  3]
@@ -839,16 +845,12 @@ class NavmeshThread(threading.Thread):
                             accum_pts_fine = accum_pts_fine[-cfg.NAV_ACCUM_MAX_PTS // 2:]
                             accum_colors   = accum_colors  [-cfg.NAV_ACCUM_MAX_PTS // 2:]
 
-                    # Push the latest coloured map to the viewer, bundling the
-                    # frame's historical pose so the viewer can display it.
+                    # Push the latest coloured map to the viewer.
                     if accum_pts_fine is not None:
                         _push(map_queue, dict(
-                            pts         = accum_pts_fine.astype(np.float32),
-                            colors      = accum_colors.astype(np.float32),
-                            frame_count = placed_count,
-                            cam_pos     = T_cum[:3, 3].copy().astype(np.float32),
-                            cam_yaw_deg = _cam_yaw_deg,
-                            src         = _frame_src,
+                            pts    = accum_pts_fine.astype(np.float32),
+                            colors = accum_colors.astype(np.float32),
+                            **frame_info,
                         ))
 
                 # Save state for next frame's alignment
@@ -869,30 +871,26 @@ class NavmeshThread(threading.Thread):
 
             now = time.time()
 
-            if use_tsdf:
-                if frames_integrated == 0:
-                    # Nothing fused yet, so there is no cloud to plan on — lift
-                    # any hold rather than stranding the robot on a first frame
-                    # the alignment rejected.
-                    if drained_any:
-                        motion_gate.release()
-                    time.sleep(0.2)
-                    continue
-                # Map refresh (fast): extract the fused surface and push it for
-                # display on its own cadence, decoupled from the navmesh worker
-                # so newly-seen areas appear promptly.
-                if got_new and now - last_map_run >= cfg.MAP_INTERVAL_S:
-                    last_map_run = now
-                    ex_pts, ex_cols = tsdf.extract()
-                    if len(ex_pts) >= cfg.MIN_FLOOR_POINTS * 2:
-                        _push(map_queue, dict(pts=ex_pts, colors=ex_cols))
-                        accum_pts = voxel_downsample_pts(ex_pts, cfg.NAV_ACCUM_VOXEL)
+            refreshed = False
+            if fusion is not None:
+                # A new view also changes the correction of earlier ones.  Those are
+                # brought up to date one per pass while there is nothing else to do.
+                if not drained_any:
+                    map_stale = fusion.settle() or map_stale
+                if got_new or (map_stale and now - last_map_run >= cfg.MAP_INTERVAL_S):
+                    last_map_run, map_stale, refreshed = now, False, True
+                    pts, colors, seen_from = fusion.surface()
+                    accum_pts = voxel_downsample_pts(pts, cfg.NAV_ACCUM_VOXEL)
+                    show      = seen_from <= cfg.MAP_MAX_DEPTH_M
+                    _push(map_queue, dict(pts=pts[show], colors=colors[show],
+                                          point_size=cfg.TSDF_VOXEL_M * 0.8,
+                                          **frame_info))
 
             # Publish the latest cloud + camera pose for the navmesh worker.
             # This is a cheap reference hand-off — the worker does the heavy
             # SOR + compute_navmesh on its own thread.
             published = False
-            if got_new and accum_pts is not None:
+            if (got_new or refreshed) and accum_pts is not None:
                 traj = (np.array(trajectory, dtype=np.float32)
                         if len(trajectory) >= 2 else None)
                 with self._nav_lock:
@@ -912,7 +910,7 @@ class NavmeshThread(threading.Thread):
             if drained_any and not (published and wait_plan):
                 motion_gate.release()
 
-            time.sleep(0.1 if use_tsdf else 0.05)
+            time.sleep(0.05)
 
         print("[Navmesh] Stopped")
 

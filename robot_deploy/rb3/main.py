@@ -559,7 +559,8 @@ def run_robot(model, device, source, port, controller: Controller | None,
                         rgbs=colors, opacities=ops)
                 else:
                     server.scene.add_point_cloud(
-                        "/scene/map", points=pts, colors=colors, point_size=0.008)
+                        "/scene/map", points=pts, colors=colors,
+                        point_size=m.get("point_size", 0.008))
 
                 if not camera_set:
                     centroid = pts.mean(axis=0)
@@ -693,7 +694,7 @@ def main():
     cfg.FOV_H_DEG       = rb3_cfg.FOV_H_DEG   # RB3 wide-angle camera (see rb3 config)
     cfg.ACCUM_ENABLED   = True
 
-    # TSDF volumetric fusion (falls back to point accumulation if Open3D missing).
+    # Fused map: one surface from repeated views (see tequila/tsdf.py).
     cfg.USE_TSDF     = rb3_cfg.USE_TSDF
     cfg.TSDF_VOXEL_M = rb3_cfg.TSDF_VOXEL_M
     cfg.TSDF_TRUNC_M = rb3_cfg.TSDF_TRUNC_M
