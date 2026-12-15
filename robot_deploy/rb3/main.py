@@ -15,6 +15,7 @@ import argparse
 import math
 import os
 import queue
+import signal
 import sys
 import threading
 import time
@@ -33,6 +34,7 @@ from tequila.viewer  import add_robot_marker, update_navmesh
 from tequila.threads import (
     CaptureThread, InferenceThread, NavmeshThread, VOThread,
     map_queue, navmesh_queue, stop_event, reset_map_event, motion_gate,
+    stop_pipeline,
 )
 
 import config as rb3_cfg
@@ -666,10 +668,6 @@ def run_robot(model, device, source, port, controller: Controller | None,
 
         time.sleep(0.05)   # ~20 Hz
 
-    for t in threads:
-        t.join(timeout=5)
-    print("All threads stopped.")
-
 #  Entry point
 
 def main():
@@ -724,6 +722,11 @@ def main():
     cfg.FISHEYE_CALIB_NPZ    = rb3_cfg.FISHEYE_CALIB_NPZ
     cfg.FISHEYE_CALIB_WH     = rb3_cfg.FISHEYE_CALIB_WH
 
+    # `kill <pid>` should shut down as cleanly as Ctrl-C does.
+    def _terminate(*_):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, _terminate)
+
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print(f"[Main] Device: {device}")
 
@@ -743,7 +746,8 @@ def main():
     if not args.no_nav:
         if hw.connect():
             ctrl = Controller(hw, ekf, state)
-            threading.Thread(target=ctrl.run, daemon=True).start()
+            threading.Thread(target=ctrl.run, daemon=True,
+                             name="Controller").start()
 
             # Level-1 odometry fusion: stitch the map from the robot's measured
             # pose instead of visual odometry (unless disabled).
@@ -765,18 +769,19 @@ def main():
     else:
         print("[Main] Navigation disabled")
 
-    print("[Main] Loading depth model…")
-    model = load_model(device)
-
     try:
+        print("[Main] Loading depth model…")
+        model = load_model(device)
         run_robot(model=model, device=device, source=str(args.camera),
                   port=args.port, controller=ctrl, state=state,
                   odom_source=odom_source, vo_update_cb=vo_update_cb,
                   pose_source=pose_source)
     except KeyboardInterrupt:
-        stop_event.set()
-        hw.disconnect()
-        print("\n[Main] Stopped.")
+        print("\n[Main] Interrupted.")
+    finally:
+        stop_pipeline()      # the controller zeroes the wheels as it stops, so
+        hw.disconnect()      # the serial link has to outlive it
+        print("[Main] Stopped.")
 
 
 if __name__ == "__main__":

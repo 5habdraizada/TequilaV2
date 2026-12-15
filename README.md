@@ -220,4 +220,5 @@ Small is good enough for navigation purposes. The accuracy gap rarely matters fo
 | Rays/spikes trailing behind objects | Flying pixels not fully masked | Lower `EDGE_THRESHOLD` in `config.py` |
 | `path=0 nodes` in the console | No free nodes connected to the camera's position | Camera is probably boxed in by obstacles, check `OBS_CLEARANCE_R` |
 | SIFT+PnP keeps failing | Low-texture environment (plain walls, dim room) | Expected. ICP fallback should catch it. If both fail, the frame gets skipped |
+| RB3: `Failed to Open Camera!` | Another program owns the camera, or one died without releasing it (`cam-server` logs "already owned by another client") | Close the other program, or `sudo systemctl restart cam-server`. Stop `main.py` with Ctrl-C or `kill`, never `kill -9`: it needs a few seconds to release the camera |
 | EKF pose drifts while the robot sits still | Gyro bias | Check the "yaw drift (still)" readout in the control panel; this is the main open problem on the hardware side |

@@ -71,6 +71,7 @@ class HardwareBridge:
 
         self._gyro_proc  = None
         self._accel_proc = None
+        self._reader_thread = None
 
     # connection
 
@@ -96,7 +97,8 @@ class HardwareBridge:
 
                 self._ser     = ser
                 self._running = True
-                threading.Thread(target=self._reader,   daemon=True).start()
+                self._reader_thread = threading.Thread(target=self._reader, daemon=True)
+                self._reader_thread.start()
                 threading.Thread(target=self.gyro_read,  daemon=True).start()
                 threading.Thread(target=self.accel_read, daemon=True).start()
                 print(f"[HW] Connected to Pico on {port}")
@@ -111,20 +113,27 @@ class HardwareBridge:
         return False
 
     def disconnect(self):
+        # Before clearing _running: send_cmd() does nothing once disconnected.
+        self.send_cmd(0.0, 0.0)           # stop motors
         self._running = False
 
-        if self._gyro_proc:
-            self._gyro_proc.terminate()
-        if self._accel_proc:
-            self._accel_proc.terminate()
-
+        # Let the reader finish its 50 ms read; closing the port underneath it
+        # makes pyserial raise.
+        if self._reader_thread:
+            self._reader_thread.join(timeout=1.0)
         if self._ser:
             try:
-                self.send_cmd(0.0, 0.0)   # stop motors
                 self._ser.close()
             except serial.SerialException:
                 pass
             self._ser = None
+
+        for proc in (self._gyro_proc, self._accel_proc):
+            if proc:
+                try:
+                    proc.terminate()
+                except OSError:           # runs under sudo: may not be ours to stop
+                    pass
 
     @property
     def connected(self) -> bool:

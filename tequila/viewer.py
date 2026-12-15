@@ -155,7 +155,8 @@ def run_viewer(model,
                up_idx: int,
                port: int) -> None:
     """Start the worker threads and viser server, then poll the queues at ~20 Hz
-    updating the scene until stop_event is set (Ctrl-C from main)."""
+    updating the scene. Ctrl-C raises out of here; the caller must then call
+    stop_pipeline()."""
     import viser
 
     threads = [
@@ -223,7 +224,3 @@ def run_viewer(model,
             pass
 
         time.sleep(0.05)   # ~20 Hz polling
-
-    for t in threads:
-        t.join(timeout=5)
-    print("\nAll threads stopped.")

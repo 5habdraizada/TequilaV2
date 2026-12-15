@@ -8,7 +8,7 @@ import torch
 import tequila.config as cfg
 from tequila.depth  import load_model
 from tequila.viewer import run_viewer
-from tequila.threads import stop_event
+from tequila.threads import stop_pipeline
 
 
 def main() -> None:
@@ -83,8 +83,9 @@ def main() -> None:
             port       = args.port,
         )
     except KeyboardInterrupt:
-        stop_event.set()
         print("\nInterrupted.")
+    finally:
+        stop_pipeline()
 
 
 if __name__ == "__main__":

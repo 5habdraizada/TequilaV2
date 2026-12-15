@@ -20,6 +20,7 @@ stale items are dropped automatically when a newer one arrives:
 """
 
 import queue
+import signal
 import threading
 import time
 
@@ -106,6 +107,39 @@ def _push(q: queue.Queue, item) -> None:
         except queue.Empty:
             pass
     q.put(item)
+
+
+_PIPELINE_THREADS = ("CaptureThread", "VOThread", "InferenceThread",
+                     "NavmeshThread", "NavmeshWorker", "Controller")
+
+
+def stop_pipeline(timeout: float = 10.0) -> None:
+    """Stop the worker threads and wait until the camera has been released.
+
+    Every entry point must call this before it exits, on every path out. The
+    threads are daemons: if the interpreter exits while one is inside an OpenCV
+    or torch call, the process aborts ("terminate called without an active
+    exception"), cap.release() never runs, and the RB3's cam-server goes on
+    treating the camera as owned, so the next start cannot open it.
+
+    Ctrl-C is ignored meanwhile: a second, impatient one would cause just that.
+    """
+    stop_event.set()
+    previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        print("[Main] Stopping, waiting for the camera to be released...")
+        deadline = time.time() + timeout
+        running  = [t for t in threading.enumerate() if t.name in _PIPELINE_THREADS]
+        for t in running:
+            t.join(max(0.0, deadline - time.time()))
+        stuck = [t.name for t in running if t.is_alive()]
+        if stuck:
+            print(f"[Main] Still running after {timeout:.0f}s: {', '.join(stuck)}")
+        if "CaptureThread" in stuck:
+            print("[Main] The camera was NOT released. If the next start cannot "
+                  "open it: sudo systemctl restart cam-server")
+    finally:
+        signal.signal(signal.SIGINT, previous)
 
 
 def planar_lock(T: np.ndarray) -> np.ndarray:
@@ -230,6 +264,13 @@ class CaptureThread(threading.Thread):
             time.sleep(max(0.0, min(period - (time.time() - now), until - time.time())))
 
     def run(self) -> None:
+        try:
+            self._capture_loop()
+        finally:
+            self.cap.release()      # on every path out, see stop_pipeline()
+            print("[Capture] Stopped")
+
+    def _capture_loop(self) -> None:
         frame_idx = 0
         gated     = bool(getattr(cfg, "STOP_AND_GO", False)) and not self.is_file
         track     = bool(getattr(cfg, "VO_TRACK_ENABLED", False)) and not self.is_file
@@ -283,7 +324,12 @@ class CaptureThread(threading.Thread):
             if self.is_file:
                 # Block until InferenceThread consumes the frame so we don't
                 # race past the whole video before inference can run.
-                frame_queue.put((frame, pose))
+                while not stop_event.is_set():
+                    try:
+                        frame_queue.put((frame, pose), timeout=0.2)
+                        break
+                    except queue.Full:
+                        pass
             else:
                 # Webcam: always keep the freshest frame.
                 _push(frame_queue, (frame, pose))
@@ -297,10 +343,7 @@ class CaptureThread(threading.Thread):
                 if track:
                     self._vo_idle(time.time() + self.interval)
                 else:
-                    time.sleep(self.interval)
-
-        self.cap.release()
-        print("[Capture] Stopped")
+                    stop_event.wait(self.interval)
 
 
 class VOThread(threading.Thread):
